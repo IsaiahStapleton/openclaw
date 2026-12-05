@@ -693,6 +693,15 @@ openclaw-templates-detail-view .plugin-capabilities .settings-row__text {
     --plugin-readme-clamp: 120px;
   }
 
+  .templates-personality__copy .chat-copy-btn {
+    position: relative;
+  }
+  .templates-personality__copy .chat-copy-btn::after {
+    position: absolute;
+    inset: -7px;
+    content: "";
+  }
+
   .plugin-catalog-detail--rail .templates-trust-warning a {
     display: inline-block;
     margin-block: -7px;
@@ -701,6 +710,22 @@ openclaw-templates-detail-view .plugin-capabilities .settings-row__text {
 }
 
 /* The whole soul reads as the plugin page's Readme does; status lines sit under the excerpt. */
+/* The well hosts its copy control the way GitHub code blocks do: pinned top-right. */
+.templates-personality .plugin-catalog-detail__readme-well {
+  position: relative;
+}
+.templates-personality__copy {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  z-index: 1;
+}
+/* A soft chip keeps the icon readable over the preview's first line. */
+.templates-personality__copy .chat-copy-btn {
+  padding: 5px;
+  border-radius: calc(7px * var(--openclaw-corner-radius-scale));
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
 .templates-personality__markdown {
   max-width: 680px;
   font-size: 14.5px;

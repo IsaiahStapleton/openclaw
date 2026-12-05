@@ -1,6 +1,7 @@
 import { createMemo, createSignal, Errored, For, Loading, Repeat, Show } from "solid-js";
 import { pathForRoute } from "../../app-route-paths.ts";
 import { toSanitizedMarkdownHtml } from "../../components/markdown.ts";
+import { CopyButton } from "../../components/solid/copy-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { SanitizedHtml } from "../../components/solid/sanitized-html.tsx";
@@ -96,7 +97,7 @@ function renderTemplateTrustWarning(warning: string) {
 
 type SoulRead =
   | { state: "loading" }
-  | { state: "ready"; html: string }
+  | { state: "ready"; html: string; text: string }
   | { state: "error"; message: string };
 
 /** The excerpt previews the soul; Show more reads the whole SOUL.md, formatted. */
@@ -121,6 +122,7 @@ function TemplatePersonality(props: {
         if (current === attempt) {
           setRead({
             state: "ready",
+            text,
             html: toSanitizedMarkdownHtml(text, { mode: "document", remoteImages: false }),
           });
         }
@@ -178,13 +180,18 @@ function TemplatePersonality(props: {
         }
       >
         {(current) => (
-          <article class="templates-personality__markdown sidebar-markdown">
-            <SanitizedHtml
-              html={current().html}
-              class="lit-content"
-              style={{ display: "contents" }}
-            />
-          </article>
+          <>
+            <span class="templates-personality__copy">
+              <CopyButton text={current().text} idleLabel={t("filePreview.copyFile")} bare />
+            </span>
+            <article class="templates-personality__markdown sidebar-markdown">
+              <SanitizedHtml
+                html={current().html}
+                class="lit-content"
+                style={{ display: "contents" }}
+              />
+            </article>
+          </>
         )}
       </Show>
     </PluginReadmeWell>

@@ -572,6 +572,54 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
     await personality.getByText("Short excerpt.", { exact: true }).waitFor();
   });
 
+  it("copies the raw SOUL.md source from the personality preview", async () => {
+    const soulSource = [
+      "# Workflow Operator",
+      "",
+      "Keeps weekly automations honest.",
+      "",
+      "- Lists `SOUL.md` updates as code.",
+    ].join("\n");
+    const { page, gateway } = await fixture();
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"], {
+      origin: new URL(server.baseUrl).origin,
+    });
+    await gateway.setMethodResponse("templates.catalog.detail", {
+      detail: {
+        ...workflowOperator,
+        version: "1.2.0",
+        agentId: "workflow-operator",
+        contents: {
+          instructions: [
+            { name: "SOUL.md", source: "workspace/SOUL.md", excerpt: "Short excerpt." },
+          ],
+          skills: [],
+          integrations: [],
+          automations: [],
+        },
+      },
+    });
+    await gateway.setMethodResponse("templates.catalog.preview", {
+      preview: { content: soulSource },
+    });
+    const detail = await openDetail(page);
+    const personality = detail.locator(".templates-personality");
+    await personality.getByText("Short excerpt.", { exact: true }).waitFor();
+    // The collapsed excerpt has no copy control: the full source has not loaded yet.
+    expect(await personality.getByRole("button", { name: "Copy file" }).count()).toBe(0);
+    await personality.getByRole("button", { name: "Show more", exact: true }).click({
+      timeout: 5000,
+    });
+    const copy = personality.getByRole("button", { name: "Copy file" });
+    await copy.waitFor();
+    await copy.click();
+    // The clipboard holds the raw source, not the rendered markdown. Polling it is
+    // stable where the button's 1.5s copied feedback can reset between roundtrips.
+    await expect
+      .poll(() => page.evaluate(() => navigator.clipboard.readText()), { timeout: 5000 })
+      .toBe(soulSource);
+  });
+
   it.each([viewports[0], viewports[3]])(
     "opens automation instructions from catalog and preview rows at $name width",
     async (viewport) => {
