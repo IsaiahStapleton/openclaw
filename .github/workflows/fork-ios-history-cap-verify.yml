@@ -1,0 +1,91 @@
+name: Fork iOS history-cap verification
+
+# Fork-only verification for fix/ios-first-page-history-cap.
+# Runs the IOSGatewayChatTransportTests on a GitHub-hosted macOS runner so the
+# first-page byte cap change is test-verified without a local Mac.
+# Upstream: keep out of upstream PRs (not needed there; upstream ci.yml covers it).
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [fix/ios-first-page-history-cap]
+    paths:
+      - "apps/ios/Sources/**"
+      - "apps/ios/Tests/**"
+      - "apps/ios/project.yml"
+      - "apps/shared/**"
+      - ".github/workflows/fork-ios-history-cap-verify.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-ios-history-cap-${{ github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  transport-tests:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install xcodegen and Swift tools
+        run: |
+          set -euo pipefail
+          swift_tools_dir="$RUNNER_TEMP/openclaw-swift-tools"
+          ./scripts/install-xcodegen.sh "$swift_tools_dir"
+          ./scripts/install-swift-tools.sh "$swift_tools_dir"
+          echo "$swift_tools_dir" >> "$GITHUB_PATH"
+          "$swift_tools_dir/xcodegen" --version
+          "$swift_tools_dir/swiftformat" --version
+
+      - name: Install Watch RTC Rust toolchain
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          command -v rustup
+          watch_toolchain="$(awk -F '"' '/^channel =/ { print $2; exit }' apps/shared/OpenClawWatchRTC/rust-toolchain.toml)"
+          test -n "$watch_toolchain"
+          rustup toolchain install "$watch_toolchain" --profile minimal --component rust-src
+
+      - name: Generate Xcode project
+        working-directory: apps/ios
+        run: xcodegen generate
+
+      - name: Select test simulator
+        run: |
+          set -euo pipefail
+          device_id="$(xcrun simctl list devices -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          for runtime, entries in devices.items():
+              if "iOS" not in runtime:
+                  continue
+              for dev in entries:
+                  if "iPhone" in dev["name"]:
+                      print(dev["udid"])
+                      raise SystemExit(0)
+          raise SystemExit("no iPhone simulator found")
+          ')"
+          echo "IOS_SIMULATOR_ID=$device_id" >> "$GITHUB_ENV"
+          xcrun simctl bootstatus "$device_id" -b
+
+      - name: Run transport tests
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project apps/ios/OpenClaw.xcodeproj \
+            -scheme OpenClaw \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=${IOS_SIMULATOR_ID:?}" \
+            -parallel-testing-enabled NO \
+            -only-testing:OpenClawTests/IOSGatewayChatTransportTests \
+            test 2>&1 | tee "$RUNNER_TEMP/transport-tests.log" | tail -200
+          grep -q "TEST SUCCEEDED" "$RUNNER_TEMP/transport-tests.log" || {
+            echo "TEST SUCCEEDED not found in xcodebuild output"; exit 1
+          }
