@@ -1,0 +1,274 @@
+name: Fork iOS history-cap proof
+
+# Fork-only verification for ios-first-page-history-cap (PR #216302).
+# Job 1 runs the transport unit tests; job 2 runs the changed app in the iOS
+# simulator against a REAL isolated gateway seeded with a large synthetic
+# session, and exports the request log plus simulator screenshots as artifacts.
+# Upstream: keep out of upstream PRs (upstream ci.yml covers the unit tests;
+# the simulator proof is fork evidence).
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ios-history-first-page-proof]
+    paths:
+      - "apps/ios/Sources/**"
+      - "apps/ios/UITests/**"
+      - "apps/ios/project.yml"
+      - "apps/shared/**"
+      - "scripts/fork-ios-history-proof-gateway.mts"
+      - ".github/workflows/fork-ios-history-cap-verify.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-ios-history-cap-${{ github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  transport-tests:
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Setup Node environment
+        uses: ./.github/actions/setup-node-env
+        with:
+          node-version: "24.22.1"
+          install-bun: "false"
+
+      - name: Install xcodegen and Swift tools
+        run: |
+          set -euo pipefail
+          swift_tools_dir="$RUNNER_TEMP/openclaw-swift-tools"
+          ./scripts/install-xcodegen.sh "$swift_tools_dir"
+          ./scripts/install-swift-tools.sh "$swift_tools_dir"
+          echo "$swift_tools_dir" >> "$GITHUB_PATH"
+          "$swift_tools_dir/xcodegen" --version
+          "$swift_tools_dir/swiftformat" --version
+
+      - name: Install Watch RTC Rust toolchain
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          command -v rustup
+          watch_toolchain="$(awk -F '"' '/^channel =/ { print $2; exit }' apps/shared/OpenClawWatchRTC/rust-toolchain.toml)"
+          test -n "$watch_toolchain"
+          rustup toolchain install "$watch_toolchain" --profile minimal --component rust-src
+
+      - name: Prepare iOS build inputs
+        run: |
+          set -euo pipefail
+          ./scripts/ios-configure-signing.sh
+          ./scripts/ios-write-version-xcconfig.sh
+          node scripts/ios-write-swift-filelist.mts
+
+      - name: Generate Xcode project
+        working-directory: apps/ios
+        run: xcodegen generate --spec project.yml --project .
+
+      - name: Select test simulator
+        run: |
+          set -euo pipefail
+          device_id="$(xcrun simctl list devices -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          for runtime, entries in devices.items():
+              if "iOS" not in runtime:
+                  continue
+              for dev in entries:
+                  if "iPhone" in dev["name"]:
+                      print(dev["udid"])
+                      raise SystemExit(0)
+          raise SystemExit("no iPhone simulator found")
+          ')"
+          echo "IOS_SIMULATOR_ID=$device_id" >> "$GITHUB_ENV"
+          xcrun simctl bootstatus "$device_id" -b
+
+      - name: Run transport tests
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project apps/ios/OpenClaw.xcodeproj \
+            -scheme OpenClaw \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=${IOS_SIMULATOR_ID:?}" \
+            -parallel-testing-enabled NO \
+            -only-testing:OpenClawTests/IOSGatewayChatTransportTests \
+            test 2>&1 | tee "$RUNNER_TEMP/transport-tests.log" | tail -200
+          grep -q "TEST SUCCEEDED" "$RUNNER_TEMP/transport-tests.log" || {
+            echo "TEST SUCCEEDED not found in xcodebuild output"; exit 1;
+          }
+
+  simulator-proof:
+    runs-on: xcode-27
+    timeout-minutes: 150
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Setup Node environment
+        uses: ./.github/actions/setup-node-env
+        with:
+          node-version: "24.22.1"
+          install-bun: "false"
+
+      - name: Install xcodegen and Swift tools
+        run: |
+          set -euo pipefail
+          swift_tools_dir="$RUNNER_TEMP/openclaw-swift-tools"
+          ./scripts/install-xcodegen.sh "$swift_tools_dir"
+          ./scripts/install-swift-tools.sh "$swift_tools_dir"
+          echo "$swift_tools_dir" >> "$GITHUB_PATH"
+          "$swift_tools_dir/xcodegen" --version
+          "$swift_tools_dir/swiftformat" --version
+
+      - name: Install Watch RTC Rust toolchain
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          command -v rustup
+          watch_toolchain="$(awk -F '"' '/^channel =/ { print $2; exit }' apps/shared/OpenClawWatchRTC/rust-toolchain.toml)"
+          test -n "$watch_toolchain"
+          rustup toolchain install "$watch_toolchain" --profile minimal --component rust-src
+
+      - name: Prepare iOS build inputs
+        run: |
+          set -euo pipefail
+          ./scripts/ios-configure-signing.sh
+          ./scripts/ios-write-version-xcconfig.sh
+          node scripts/ios-write-swift-filelist.mts
+
+      - name: Generate Xcode project
+        working-directory: apps/ios
+        run: xcodegen generate --spec project.yml --project .
+
+      - name: Build the gateway from source
+        run: pnpm build
+
+      - name: Start the seeded proof gateway and logging proxy
+        env:
+          PROOF_READY_FILE: ${{ runner.temp }}/fork-ios-history-proof-ready.json
+          PROOF_LOG_FILE: ${{ runner.temp }}/fork-ios-history-proof-requests.jsonl
+        run: |
+          set -euo pipefail
+          nohup node --import ./scripts/tsx.mjs scripts/fork-ios-history-proof-gateway.mts \
+            > "$RUNNER_TEMP/proof-gateway.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/proof-gateway.pid"
+          for attempt in $(seq 1 120); do
+            if [[ -f "$PROOF_READY_FILE" ]]; then
+              break
+            fi
+            sleep 5
+          done
+          test -f "$PROOF_READY_FILE" || {
+            echo "proof gateway never became ready"; cat "$RUNNER_TEMP/proof-gateway.log"; exit 1;
+          }
+          cat "$PROOF_READY_FILE"
+          echo "SETUP_CODE=$(node -e 'const r=require(process.env.PROOF_READY_FILE);process.stdout.write(r.setupCode)')" >> "$GITHUB_ENV"
+
+      - name: Select test simulator
+        run: |
+          set -euo pipefail
+          device_id="$(xcrun simctl list devices -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          for runtime, entries in devices.items():
+              if "iOS" not in runtime:
+                  continue
+              for dev in entries:
+                  if "iPhone" in dev["name"]:
+                      print(dev["udid"])
+                      raise SystemExit(0)
+          raise SystemExit("no iPhone simulator found")
+          ')"
+          echo "IOS_SIMULATOR_ID=$device_id" >> "$GITHUB_ENV"
+          xcrun simctl bootstatus "$device_id" -b
+
+      - name: Run the history paging proof UITest
+        run: |
+          set -euo pipefail
+          export TEST_RUNNER_OPENCLAW_IOS_HISTORY_PROOF=1
+          export TEST_RUNNER_OPENCLAW_IOS_LIVE_GATEWAY=1
+          export TEST_RUNNER_OPENCLAW_IOS_LIVE_SETUP_CODE="$SETUP_CODE"
+          xcodebuild \
+            -project apps/ios/OpenClaw.xcodeproj \
+            -scheme OpenClaw \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=${IOS_SIMULATOR_ID:?}" \
+            -parallel-testing-enabled NO \
+            -only-testing:OpenClawUITests/ChatHistoryPagingUITests \
+            -resultBundlePath "$RUNNER_TEMP/history-proof.xcresult" \
+            test 2>&1 | tee "$RUNNER_TEMP/history-proof-test.log" | tail -400
+          grep -q "TEST SUCCEEDED" "$RUNNER_TEMP/history-proof-test.log" || {
+            echo "TEST SUCCEEDED not found in xcodebuild output"; exit 1;
+          }
+
+      - name: Stop the proof gateway
+        if: always()
+        run: |
+          pid="$(cat "$RUNNER_TEMP/proof-gateway.pid" 2>/dev/null || true)"
+          if [[ -n "$pid" ]]; then
+            kill "$pid" 2>/dev/null || true
+            for attempt in $(seq 1 12); do
+              kill -0 "$pid" 2>/dev/null || break
+              sleep 5
+            done
+            kill -9 "$pid" 2>/dev/null || true
+          fi
+          tail -50 "$RUNNER_TEMP/proof-gateway.log" || true
+
+      - name: Summarize the request log
+        if: always()
+        run: |
+          set -euo pipefail
+          echo "## Proof request log summary" >> "$GITHUB_STEP_SUMMARY"
+          node -e '
+          const fs = require("fs");
+          const lines = fs.readFileSync(process.env.PROOF_LOG_FILE, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+          const history = lines.filter((f) => f.chatHistory);
+          console.log(`chat.history requests: ${history.length}`);
+          for (const [index, frame] of history.entries()) {
+            console.log(
+              `  #${index + 1} maxBytes=${frame.chatHistory.maxBytes} cursor=${frame.chatHistory.hasCursor} ` +
+              `requestBytes=${frame.bytes}`);
+          }
+          const responses = lines.filter((f) => f.dir === "gateway-to-app");
+          const historyIds = new Set(history.map((f) => String(f.id)));
+          const historyResponses = responses.filter((f) => historyIds.has(String(f.id)));
+          for (const [index, frame] of historyResponses.entries()) {
+            console.log(`  response #${index + 1} bytes=${frame.bytes}`);
+          }
+          ' || true
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          node -e '
+          const fs = require("fs");
+          const lines = fs.readFileSync(process.env.PROOF_LOG_FILE, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+          for (const frame of lines) {
+            if (frame.chatHistory || (frame.dir === "gateway-to-app" && frame.bytes > 1024)) {
+              console.log(JSON.stringify(frame));
+            }
+          }
+          ' >> "$GITHUB_STEP_SUMMARY" || true
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload proof artifacts
+        if: always()
+        uses: actions/upload-artifact@fa103d0431205f9c01e2cbe80c8b65095caa05b5 # v4.6.10
+        with:
+          name: ios-history-proof
+          path: |
+            ${{ runner.temp }}/fork-ios-history-proof-requests.jsonl
+            ${{ runner.temp }}/proof-gateway.log
+            ${{ runner.temp }}/history-proof-test.log
+            ${{ runner.temp }}/history-proof.xcresult
+          retention-days: 14
