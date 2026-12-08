@@ -28,7 +28,7 @@ concurrency:
 
 jobs:
   transport-tests:
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 90
     steps:
       - name: Checkout
@@ -46,6 +46,7 @@ jobs:
       - name: Install xcodegen and Swift tools
         run: |
           set -euo pipefail
+          swift --version
           swift_tools_dir="$RUNNER_TEMP/openclaw-swift-tools"
           ./scripts/install-xcodegen.sh "$swift_tools_dir"
           ./scripts/install-swift-tools.sh "$swift_tools_dir"
@@ -107,7 +108,7 @@ jobs:
           }
 
   simulator-proof:
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 150
     steps:
       - name: Checkout
@@ -125,6 +126,7 @@ jobs:
       - name: Install xcodegen and Swift tools
         run: |
           set -euo pipefail
+          swift --version
           swift_tools_dir="$RUNNER_TEMP/openclaw-swift-tools"
           ./scripts/install-xcodegen.sh "$swift_tools_dir"
           ./scripts/install-swift-tools.sh "$swift_tools_dir"
