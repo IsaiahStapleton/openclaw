@@ -59,9 +59,16 @@ jobs:
           test -n "$watch_toolchain"
           rustup toolchain install "$watch_toolchain" --profile minimal --component rust-src
 
+      - name: Prepare iOS build inputs
+        run: |
+          set -euo pipefail
+          ./scripts/ios-configure-signing.sh
+          ./scripts/ios-write-version-xcconfig.sh
+          node scripts/ios-write-swift-filelist.mts
+
       - name: Generate Xcode project
         working-directory: apps/ios
-        run: xcodegen generate
+        run: xcodegen generate --spec project.yml --project .
 
       - name: Select test simulator
         run: |
