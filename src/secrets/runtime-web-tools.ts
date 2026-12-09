@@ -3,9 +3,13 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { coerceSecretRef } from "../config/types.secrets.js";
+import { normalizePluginsConfig, resolveEffectiveEnableState } from "../plugins/config-state.js";
 import { preparePluginMetadataMachineStateAsync } from "../plugins/installed-plugin-index-record-state.js";
 import { loadInstalledPluginIndexInstallRecords } from "../plugins/installed-plugin-index-records.js";
-import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
+import {
+  loadPluginManifestRegistryCore,
+  type PluginManifestRecord,
+} from "../plugins/manifest-registry.js";
 import { sortPluginEntriesForAutoDetect } from "../plugins/plugin-entry-order.js";
 import { readPluginStateMigrationReadinessAsync } from "../plugins/plugin-state-migration-readiness.js";
 import type {
@@ -18,8 +22,10 @@ import {
   resolveBundledExplicitWebFetchProvidersFromPublicArtifacts,
   resolveBundledExplicitWebSearchProvidersFromPublicArtifacts,
 } from "../plugins/web-provider-public-artifacts.explicit.js";
+import { formatConcreteConfigPath } from "../shared/dot-path.js";
 import { createLazyRuntimeSurface } from "../shared/lazy-runtime.js";
 import { normalizeSecretInput } from "../utils/normalize-secret-input.js";
+import { setPathExistingStrict } from "./path-utils.js";
 import { secretRefKey } from "./ref-contract.js";
 import {
   describeSecretResolutionError,
@@ -545,13 +551,69 @@ export async function resolveRuntimeWebTools(params: {
       });
     }
 
+    let credentialOnlyProvider: PluginWebSearchProviderEntry | undefined;
+    if (invalidConfiguredProvider && toolConfig?.enabled !== false) {
+      const manifests =
+        params.context.manifestRegistry?.plugins ??
+        loadPluginManifestRegistryCore({ config: params.sourceConfig, env }).plugins;
+      const owner = manifests.find((plugin) =>
+        plugin.contracts?.webSearchProviders?.some(
+          (provider) => normalizeLowercaseStringOrEmpty(provider) === rawProvider,
+        ),
+      );
+      const pluginId = owner?.id;
+      const pluginConfig = pluginId
+        ? params.sourceConfig.plugins?.entries?.[pluginId]?.config
+        : undefined;
+      const credential = isRecord(pluginConfig?.webSearch)
+        ? pluginConfig.webSearch.apiKey
+        : undefined;
+      if (
+        owner &&
+        pluginId &&
+        resolveEffectiveEnableState({
+          id: pluginId,
+          origin: owner.origin,
+          config: normalizePluginsConfig(params.sourceConfig.plugins),
+          rootConfig: params.sourceConfig,
+          channelIds: owner.channels,
+          enabledByDefault: owner.enabledByDefault,
+        }).enabled &&
+        coerceSecretRef(credential, defaults)
+      ) {
+        const path = ["plugins", "entries", pluginId, "config", "webSearch", "apiKey"];
+        const credentialPath = formatConcreteConfigPath(path);
+        credentialOnlyProvider = {
+          id: rawProvider,
+          pluginId,
+          label: rawProvider,
+          hint: "",
+          envVars: [],
+          placeholder: "",
+          signupUrl: "",
+          credentialPath,
+          inactiveSecretPaths: [credentialPath],
+          getCredentialValue: () => credential,
+          setCredentialValue: (config, value) => {
+            config.apiKey = value;
+          },
+          getConfiguredCredentialValue: () => credential,
+          setConfiguredCredentialValue: (config, value) =>
+            setPathExistingStrict(config, path, value),
+          createTool: () => null,
+        };
+      }
+    }
     const selection = await resolveRuntimeWebProviderSelection({
       kind,
       toolConfig,
-      enabled: hasConfiguredSurface && !invalidConfiguredProvider && toolConfig?.enabled !== false,
-      providers,
-      configuredProvider,
-      metadata,
+      enabled:
+        hasConfiguredSurface &&
+        (!invalidConfiguredProvider || Boolean(credentialOnlyProvider)) &&
+        toolConfig?.enabled !== false,
+      providers: credentialOnlyProvider ? [credentialOnlyProvider] : providers,
+      configuredProvider: credentialOnlyProvider ? rawProvider : configuredProvider,
+      metadata: credentialOnlyProvider ? { providerSource: "none", diagnostics: [] } : metadata,
       diagnostics,
       sourceConfig: params.sourceConfig,
       resolvedConfig: params.resolvedConfig,
@@ -707,15 +769,17 @@ export async function resolveRuntimeWebTools(params: {
           if (selectedOwner) {
             selectedOwner.resolvedValue = value;
           }
-          const activeMetadata =
-            kind === "search" ? active?.webTools.search : active?.webTools.fetch;
-          if (!activeMetadata) {
-            throw new Error("last-known-good web metadata is unavailable");
+          if (!credentialOnlyProvider) {
+            const activeMetadata =
+              kind === "search" ? active?.webTools.search : active?.webTools.fetch;
+            if (!activeMetadata) {
+              throw new Error("last-known-good web metadata is unavailable");
+            }
+            for (const key of Object.keys(metadata)) {
+              delete (metadata as Record<string, unknown>)[key];
+            }
+            Object.assign(metadata, activeMetadata);
           }
-          for (const key of Object.keys(metadata)) {
-            delete (metadata as Record<string, unknown>)[key];
-          }
-          Object.assign(metadata, activeMetadata);
         } catch {
           degradationState = "cold";
         }

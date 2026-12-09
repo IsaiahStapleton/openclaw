@@ -1,5 +1,7 @@
 /** Tests web-tool secret metadata resolution from config and plugins. */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { readWebSearchApiKey } from "../agents/tools/web-search-provider-common.js";
+import { createWebSearchTool } from "../agents/tools/web-search.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { createPluginManifestRecordFixture } from "../plugins/plugin-metadata.test-support.js";
 import type {
@@ -7,6 +9,7 @@ import type {
   PluginWebSearchProviderEntry,
 } from "../plugins/types.js";
 import type { BundledExplicitWebProviderParams } from "../plugins/web-provider-public-artifacts.explicit.js";
+import { WebSearchProviderError } from "../web-search/runtime-error.js";
 import { listSecretResolutionErrorOwners } from "./runtime-degraded-state.js";
 import {
   activateSecretsRuntimeSnapshotState,
@@ -60,6 +63,10 @@ const { manifestIds, manifestOwner, defaultManifestOwner } = vi.hoisted(() => {
 const { installedPlugins } = vi.hoisted(() => ({
   installedPlugins: vi.fn(() => ({})),
 }));
+const { runWebSearch } = vi.hoisted(() => ({ runWebSearch: vi.fn() }));
+
+// mock-isolation: A synthetic external provider exercises the real credential reader and tool boundary.
+vi.mock("../web-search/runtime.js", () => ({ runWebSearch }));
 let secretResolve: typeof import("./resolve.js");
 let createResolverContext: typeof import("./runtime-shared.js").createResolverContext;
 let resolveRuntimeWebTools: typeof import("./runtime-web-tools.js").resolveRuntimeWebTools;
@@ -614,6 +621,161 @@ describe("runtime web tools resolution", () => {
       path: "tools.web.search.provider",
     });
   });
+
+  it("executes late-bound search when discovery omits the configured external provider", async () => {
+    const ref = { source: "store", provider: "default", id: "BRAVE_API_KEY" };
+    const config = asConfig({
+      ...webTool("search", { enabled: true, provider: "brave" }),
+      ...pluginEntries({ brave: createWebCredentialEntry("webSearch", ref) }),
+    });
+    installedPlugins.mockReturnValue({ brave: { source: "npm", spec: "@openclaw/brave" } });
+    manifestOwner.mockImplementation(({ origin }: { origin?: string }) =>
+      origin === "bundled" ? undefined : "brave",
+    );
+    fallbackSearch.mockReturnValue([]);
+    const manifestRegistry = {
+      plugins: [
+        createPluginManifestRecordFixture({
+          id: "brave",
+          origin: "global",
+          contracts: { webSearchProviders: ["brave"] },
+        }),
+      ],
+    };
+    const resolveSpy = vi
+      .spyOn(secretResolve, "resolveSecretRefValues")
+      .mockResolvedValue(new Map([["store:default:BRAVE_API_KEY", "synthetic-brave-key"]]));
+    restoreResolveSecretRefValuesSpy = () => resolveSpy.mockRestore();
+    const results = [{ title: "OpenClaw", url: "https://example.com/openclaw" }];
+    runWebSearch.mockImplementation(async ({ config }: { config: OpenClawConfig }) => {
+      try {
+        const apiKey = readWebSearchApiKey(
+          readProviderKey(config, "brave"),
+          "plugins.entries.brave.config.webSearch.apiKey",
+          [],
+        );
+        if (apiKey !== "synthetic-brave-key") {
+          throw new Error("synthetic provider rejected credentials");
+        }
+        return { provider: "brave", result: { results } };
+      } catch (error) {
+        throw new WebSearchProviderError("brave", error);
+      }
+    });
+    const tool = createWebSearchTool({ config, lateBindRuntimeConfig: true });
+    const unresolved = await tool?.execute("before-reload", { query: "openclaw" });
+    expect(unresolved?.details).toMatchObject({ kind: "error", error: "provider_error" });
+
+    const prepared = await runRuntimeWebTools({ config, manifestRegistry });
+    activateRuntimeWebToolsResult(config, prepared);
+    const result = await tool?.execute("after-reload", { query: "openclaw" });
+
+    expect(result?.details).toMatchObject({ kind: "results", provider: "brave", results });
+    expect(readProviderKey(prepared.resolvedConfig, "brave")).toBe("synthetic-brave-key");
+    expect(readProviderKey(config, "brave")).toEqual(ref);
+    expect(prepared.metadata.search.selectedProvider).toBeUndefined();
+    expectDiagnostic(prepared.context.warnings, {
+      code: "WEB_SEARCH_PROVIDER_INVALID_AUTODETECT",
+      path: "tools.web.search.provider",
+    });
+    expect(prepared.secretOwners).toContainEqual(
+      expect.objectContaining({
+        ownerId: "web-search:brave",
+        refKeys: ["store:default:BRAVE_API_KEY"],
+      }),
+    );
+  });
+
+  it("retains a stale credential-only snapshot without restoring selection metadata", async () => {
+    const config = createProviderSecretRefConfig("brave", "BRAVE_STALE_KEY");
+    installedPlugins.mockReturnValue({ brave: { source: "npm", spec: "@openclaw/brave" } });
+    manifestOwner.mockReturnValue(undefined);
+    fallbackSearch.mockReturnValue([]);
+    const manifestRegistry = {
+      plugins: [
+        createPluginManifestRecordFixture({
+          id: "brave",
+          origin: "global",
+          contracts: { webSearchProviders: ["brave"] },
+        }),
+      ],
+    };
+    const active = await runRuntimeWebTools({
+      config,
+      manifestRegistry,
+      env: { BRAVE_STALE_KEY: "synthetic-stale-key" },
+    });
+    active.metadata.search = {
+      selectedProvider: "brave",
+      providerSource: "configured",
+      diagnostics: [],
+    };
+    activateRuntimeWebToolsResult(config, active);
+
+    const prepared = await runRuntimeWebTools({
+      config,
+      manifestRegistry,
+      allowUnavailableSecretOwners: true,
+    });
+
+    expect(readProviderKey(prepared.resolvedConfig, "brave")).toBe("synthetic-stale-key");
+    expect(prepared.degradedOwners).toMatchObject([
+      { ownerId: "web-search:brave", degradationState: "stale" },
+    ]);
+    expect(prepared.metadata.search.selectedProvider).toBeUndefined();
+    expectDiagnostic(prepared.metadata.search.diagnostics, {
+      code: "WEB_SEARCH_PROVIDER_INVALID_AUTODETECT",
+      path: "tools.web.search.provider",
+    });
+  });
+
+  it.each(["search", "plugin", "plugins", "denylist", "allowlist", "channel"] as const)(
+    "keeps an undiscovered configured provider inactive when disabled by %s",
+    async (disabledBy) => {
+      const config = createProviderSecretRefConfig("brave", "INACTIVE_BRAVE_KEY");
+      if (disabledBy === "search") {
+        config.tools!.web!.search!.enabled = false;
+      } else {
+        const plugins = config.plugins!;
+        if (disabledBy === "plugin") {
+          plugins.entries!.brave!.enabled = false;
+        } else if (disabledBy === "plugins") {
+          plugins.enabled = false;
+        } else if (disabledBy === "denylist") {
+          plugins.deny = ["brave"];
+        } else if (disabledBy === "allowlist") {
+          plugins.allow = ["other"];
+        } else {
+          config.channels = { telegram: { enabled: false } };
+        }
+      }
+      installedPlugins.mockReturnValue({ brave: { source: "npm", spec: "@openclaw/brave" } });
+      manifestOwner.mockReturnValue(undefined);
+      fallbackSearch.mockReturnValue([]);
+      const resolveSpy = vi.spyOn(secretResolve, "resolveSecretRefValues");
+      restoreResolveSecretRefValuesSpy = () => resolveSpy.mockRestore();
+
+      const prepared = await runRuntimeWebTools({
+        config,
+        manifestRegistry: {
+          plugins: [
+            createPluginManifestRecordFixture({
+              id: "brave",
+              origin: "global",
+              channels: disabledBy === "channel" ? ["telegram"] : [],
+              contracts: { webSearchProviders: ["brave"] },
+            }),
+          ],
+        },
+      });
+
+      expect(resolveSpy).not.toHaveBeenCalled();
+      expect(readProviderKey(prepared.resolvedConfig, "brave")).toEqual(
+        envRef("INACTIVE_BRAVE_KEY"),
+      );
+      expect(prepared.secretOwners).toEqual([]);
+    },
+  );
 
   it("fails fast when configured provider ref is unresolved with no fallback", async () => {
     const sourceConfig = asConfig({
