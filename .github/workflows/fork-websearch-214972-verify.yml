@@ -35,13 +35,13 @@ jobs:
           install-bun: "false"
           install-deps: "true"
           frozen-lockfile: "true"
-      - name: Suite: secrets/runtime-web-tools
+      - name: Suite secrets runtime-web-tools
         run: node scripts/run-vitest.mjs run src/secrets/runtime-web-tools.test.ts
-      - name: Suite: tools/web-search.late-bind
+      - name: Suite tools web-search late-bind
         run: node scripts/run-vitest.mjs run src/agents/tools/web-search.late-bind.test.ts
-      - name: Suite: tools/web-search-provider-common
+      - name: Suite tools web-search provider-common
         run: node scripts/run-vitest.mjs run src/agents/tools/web-search-provider-common.test.ts
-      - name: Suite: plugins/web-provider-runtime-shared
+      - name: Suite plugins web-provider-runtime-shared
         run: node scripts/run-vitest.mjs run src/plugins/web-provider-runtime-shared.test.ts
 
   red-baseline:
