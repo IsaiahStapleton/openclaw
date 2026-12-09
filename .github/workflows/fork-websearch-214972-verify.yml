@@ -1,0 +1,69 @@
+name: Fork websearch 214972 verification
+
+# Fork-only verification for the Brave SecretRef materialization fix (#214972).
+# green: targeted web-search suites with the fix applied.
+# red-baseline: runtime-web-tools suite with the source fix reverted (tests kept);
+# expected to fail in the new regression tests.
+# Keep out of upstream PRs: upstream ci.yml covers them there.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ci-214972-verify]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-websearch-214972-${{ github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  green:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 5
+          persist-credentials: false
+      - name: Setup Node environment and install dependencies
+        uses: ./.github/actions/setup-node-env
+        with:
+          node-version: "24.22.1"
+          install-bun: "false"
+          install-deps: "true"
+          frozen-lockfile: "true"
+      - name: Suite: secrets/runtime-web-tools
+        run: node scripts/run-vitest.mjs run src/secrets/runtime-web-tools.test.ts
+      - name: Suite: tools/web-search.late-bind
+        run: node scripts/run-vitest.mjs run src/agents/tools/web-search.late-bind.test.ts
+      - name: Suite: tools/web-search-provider-common
+        run: node scripts/run-vitest.mjs run src/agents/tools/web-search-provider-common.test.ts
+      - name: Suite: plugins/web-provider-runtime-shared
+        run: node scripts/run-vitest.mjs run src/plugins/web-provider-runtime-shared.test.ts
+
+  red-baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    continue-on-error: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 5
+          persist-credentials: false
+      - name: Setup Node environment and install dependencies
+        uses: ./.github/actions/setup-node-env
+        with:
+          node-version: "24.22.1"
+          install-bun: "false"
+          install-deps: "true"
+          frozen-lockfile: "true"
+      - name: Revert source fix, keep tests
+        run: |
+          set -euo pipefail
+          git checkout ce20bc4f5b3 -- src/secrets/runtime-web-tools.ts
+      - name: Run runtime-web-tools suite (expect regression failures)
+        run: node scripts/run-vitest.mjs run src/secrets/runtime-web-tools.test.ts
