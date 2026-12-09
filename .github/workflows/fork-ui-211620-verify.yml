@@ -60,3 +60,4 @@ jobs:
           git checkout ce20bc4f5b3 -- ui/src/pages/agents-home/templates-detail-view.tsx ui/src/styles/templates-catalog.css
       - name: Run templates catalog e2e suite (expect failure)
         run: node scripts/run-vitest.mjs run ui/src/pages/agents-home/templates-catalog.e2e.test.ts
+# re-fire the push trigger after the silent-parse check
