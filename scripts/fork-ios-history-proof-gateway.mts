@@ -13,6 +13,7 @@ import fs from "node:fs";
 // Env: PROOF_READY_FILE (default ./fork-ios-history-proof-ready.json),
 //      PROOF_LOG_FILE (default ./fork-ios-history-proof-requests.jsonl)
 // Terminates on SIGINT/SIGTERM with instance cleanup.
+// 2026-12-09: retried off-peak; see the workflow header note.
 import { createServer } from "node:http";
 import path from "node:path";
 import { WebSocketServer, WebSocket } from "ws";
