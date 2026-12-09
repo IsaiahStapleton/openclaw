@@ -1,0 +1,16 @@
+name: Fork websearch 214972 verification
+
+# Registration copy on the fork default branch. The runnable version lives on
+# ci-214972-verify and is dispatched there. Fork-only; never upstream.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  placeholder:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo "registered for dispatch at ci-214972-verify"
