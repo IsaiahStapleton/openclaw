@@ -1,6 +1,10 @@
 name: Fork iOS history-cap proof
 
 # Fork-only verification for ios-first-page-history-cap (PR #216302).
+# Retried 2026-12-09 off-peak: the 2026-12-08 evening attempts all
+# expired at the hosted-macOS runner acquisition window (run
+# 48186254009 attempt 2 is orphaned queued on GitHub's side; this
+# commit starts a fresh run).
 # Job 1 runs the transport unit tests; job 2 runs the changed app in the iOS
 # simulator against a REAL isolated gateway seeded with a large synthetic
 # session, and exports the request log plus simulator screenshots as artifacts.
