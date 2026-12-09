@@ -1,0 +1,62 @@
+name: Fork UI 211620 verification
+
+# Fork-only verification for the copy-button fix (#211620).
+# green: templates e2e suite with the fix applied.
+# red-baseline: same suite with the source fix reverted (tests kept); expected to fail.
+# Keep out of upstream PRs: upstream ci.yml covers them there.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ci-211620-verify]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-ui-211620-${{ github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  green:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 5
+          persist-credentials: false
+      - name: Setup Node environment and install dependencies
+        uses: ./.github/actions/setup-node-env
+        with:
+          node-version: "24.22.1"
+          install-bun: "false"
+          install-deps: "true"
+          frozen-lockfile: "true"
+      - name: Run templates catalog e2e suite (fix applied)
+        run: node scripts/run-vitest.mjs run ui/src/pages/agents-home/templates-catalog.e2e.test.ts
+
+  red-baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    continue-on-error: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 5
+          persist-credentials: false
+      - name: Setup Node environment and install dependencies
+        uses: ./.github/actions/setup-node-env
+        with:
+          node-version: "24.22.1"
+          install-bun: "false"
+          install-deps: "true"
+          frozen-lockfile: "true"
+      - name: Revert source fix, keep tests
+        run: |
+          set -euo pipefail
+          git checkout ce20bc4f5b3 -- ui/src/pages/agents-home/templates-detail-view.tsx ui/src/styles/templates-catalog.css
+      - name: Run templates catalog e2e suite (expect failure)
+        run: node scripts/run-vitest.mjs run ui/src/pages/agents-home/templates-catalog.e2e.test.ts
