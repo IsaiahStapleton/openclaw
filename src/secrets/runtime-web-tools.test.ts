@@ -670,7 +670,13 @@ describe("runtime web tools resolution", () => {
     activateRuntimeWebToolsResult(config, prepared);
     const result = await tool?.execute("after-reload", { query: "openclaw" });
 
-    expect(result?.details).toMatchObject({ kind: "results", provider: "brave", results });
+    expect(result?.details).toMatchObject({
+      kind: "results",
+      provider: "brave",
+      results: [
+        { url: "https://example.com/openclaw", title: expect.stringContaining("OpenClaw") },
+      ],
+    });
     expect(readProviderKey(prepared.resolvedConfig, "brave")).toBe("synthetic-brave-key");
     expect(readProviderKey(config, "brave")).toEqual(ref);
     expect(prepared.metadata.search.selectedProvider).toBeUndefined();
