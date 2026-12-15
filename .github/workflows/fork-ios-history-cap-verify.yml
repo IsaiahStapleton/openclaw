@@ -106,6 +106,7 @@ jobs:
             -destination "platform=iOS Simulator,id=${IOS_SIMULATOR_ID:?}" \
             -parallel-testing-enabled NO \
             -only-testing:OpenClawTests/IOSGatewayChatTransportTests \
+            -only-testing:OpenClawTests/ChatSendHydrationTests \
             test 2>&1 | tee "$RUNNER_TEMP/transport-tests.log" | tail -200
           grep -q "TEST SUCCEEDED" "$RUNNER_TEMP/transport-tests.log" || {
             echo "TEST SUCCEEDED not found in xcodebuild output"; exit 1;
@@ -259,35 +260,17 @@ jobs:
           PROOF_LOG_FILE: ${{ runner.temp }}/fork-ios-history-proof-requests.jsonl
         run: |
           set -euo pipefail
-          echo "## Proof request log summary" >> "$GITHUB_STEP_SUMMARY"
           node -e '
           const fs = require("fs");
-          const lines = fs.readFileSync(process.env.PROOF_LOG_FILE, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
-          const history = lines.filter((f) => f.chatHistory);
-          console.log(`chat.history requests: ${history.length}`);
-          for (const [index, frame] of history.entries()) {
-            console.log(
-              `  #${index + 1} maxBytes=${frame.chatHistory.maxBytes} cursor=${frame.chatHistory.hasCursor} ` +
-              `requestBytes=${frame.bytes}`);
+          const frames = fs.readFileSync(process.env.PROOF_LOG_FILE, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+          for (const f of frames) {
+            const t = f.ts.slice(11, 23);
+            if (f.bundledHistory) console.log(`${t} -> ${f.method} initialHistory.maxBytes=${f.bundledHistory.maxBytes} key=${f.bundledHistory.key}`);
+            if (f.chatHistory) console.log(`${t} -> chat.history maxBytes=${f.chatHistory.maxBytes} cursor=${f.chatHistory.hasCursor} key=${f.chatHistory.sessionKey}`);
+            if (f.chatHistoryResponse) console.log(`${t} <- ${f.method} frameBytes=${f.bytes} messages=${f.chatHistoryResponse.messages} olderCursor=${f.chatHistoryResponse.hasOlderCursor}`);
           }
-          const responses = lines.filter((f) => f.dir === "gateway-to-app");
-          const historyIds = new Set(history.map((f) => String(f.id)));
-          const historyResponses = responses.filter((f) => historyIds.has(String(f.id)));
-          for (const [index, frame] of historyResponses.entries()) {
-            console.log(`  response #${index + 1} bytes=${frame.bytes}`);
-          }
-          ' || true
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          node -e '
-          const fs = require("fs");
-          const lines = fs.readFileSync(process.env.PROOF_LOG_FILE, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
-          for (const frame of lines) {
-            if (frame.chatHistory || (frame.dir === "gateway-to-app" && frame.bytes > 1024)) {
-              console.log(JSON.stringify(frame));
-            }
-          }
-          ' >> "$GITHUB_STEP_SUMMARY" || true
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          ' | tee "$RUNNER_TEMP/history-trace.txt"
+          { echo "## Proof request log"; echo "\`\`\`"; cat "$RUNNER_TEMP/history-trace.txt"; echo "\`\`\`"; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload proof artifacts
         if: always()
@@ -301,5 +284,6 @@ jobs:
             ${{ runner.temp }}/history-proof.xcresult
             ${{ runner.temp }}/history-proof-build.log
             ${{ runner.temp }}/history-proof.mp4
+            ${{ runner.temp }}/history-trace.txt
             ${{ runner.temp }}/history-proof-attachments
           retention-days: 14

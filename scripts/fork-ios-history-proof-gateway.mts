@@ -58,6 +58,8 @@ function buildEvents() {
   }));
 }
 
+type HistoryPage = { messages?: unknown; hasMore?: unknown; olderCursor?: unknown };
+
 type FrameRecord = {
   ts: string;
   dir: "app-to-gateway" | "gateway-to-app";
@@ -72,6 +74,7 @@ type FrameRecord = {
     hasCursor: boolean;
     hasMessageId: boolean;
   };
+  bundledHistory?: { key?: unknown; maxBytes?: unknown };
   chatHistoryResponse?: {
     ok?: unknown;
     messages?: number;
@@ -158,13 +161,14 @@ wss.on("connection", (appSocket: WebSocket, request) => {
         let id: unknown;
         let chatHistory: FrameRecord["chatHistory"];
         let chatHistoryResponse: FrameRecord["chatHistoryResponse"];
+        let bundledHistory: FrameRecord["bundledHistory"];
         try {
           const parsed = JSON.parse(data.toString("utf8")) as {
             method?: string;
             id?: unknown;
             params?: Record<string, unknown>;
             ok?: unknown;
-            payload?: { messages?: unknown; hasMore?: unknown; olderCursor?: unknown };
+            payload?: HistoryPage & { initialHistory?: { ok?: unknown; payload?: HistoryPage } };
           };
           const isRequest = dir === "app-to-gateway" && typeof parsed.method === "string";
           method = typeof parsed.method === "string" ? parsed.method : undefined;
@@ -173,16 +177,23 @@ wss.on("connection", (appSocket: WebSocket, request) => {
             pendingMethods.set(id, method!);
           } else if (dir === "gateway-to-app" && id !== undefined) {
             method = pendingMethods.get(id);
-            if (method === "chat.history") {
+            const bundled = parsed.payload?.initialHistory;
+            if (method === "chat.history" || bundled) {
+              const page = bundled ? bundled.payload : parsed.payload;
               chatHistoryResponse = {
-                ok: parsed.ok,
-                messages: Array.isArray(parsed.payload?.messages)
-                  ? parsed.payload.messages.length
-                  : undefined,
-                hasMore: parsed.payload?.hasMore,
-                hasOlderCursor: typeof parsed.payload?.olderCursor === "string",
+                ok: bundled ? bundled.ok : parsed.ok,
+                messages: Array.isArray(page?.messages) ? page.messages.length : undefined,
+                hasMore: page?.hasMore,
+                hasOlderCursor: typeof page?.olderCursor === "string",
               };
             }
+          }
+          const initialHistory = parsed.params?.initialHistory;
+          if (isRequest && initialHistory && typeof initialHistory === "object") {
+            bundledHistory = {
+              key: parsed.params?.key,
+              maxBytes: (initialHistory as { maxBytes?: unknown }).maxBytes,
+            };
           }
           if (isRequest && method === "chat.history") {
             chatHistoryRequestCount += 1;
@@ -206,6 +217,7 @@ wss.on("connection", (appSocket: WebSocket, request) => {
           method,
           id,
           chatHistory,
+          bundledHistory,
           chatHistoryResponse,
         });
       }
