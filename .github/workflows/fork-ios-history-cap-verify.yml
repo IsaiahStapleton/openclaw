@@ -113,7 +113,7 @@ jobs:
 
   simulator-proof:
     runs-on: xcode-27
-    timeout-minutes: 150
+    timeout-minutes: 200
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -200,12 +200,28 @@ jobs:
           echo "IOS_SIMULATOR_ID=$device_id" >> "$GITHUB_ENV"
           xcrun simctl bootstatus "$device_id" -b
 
+      - name: Build the app and UI tests
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project apps/ios/OpenClaw.xcodeproj \
+            -scheme OpenClawUITests \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=${IOS_SIMULATOR_ID:?}" \
+            build-for-testing > "$RUNNER_TEMP/history-proof-build.log" 2>&1 || {
+              grep -E "error:|FAILED" "$RUNNER_TEMP/history-proof-build.log" | head -40; exit 1;
+            }
+
       - name: Run the history paging proof UITest
         run: |
           set -euo pipefail
           export TEST_RUNNER_OPENCLAW_IOS_HISTORY_PROOF=1
           export TEST_RUNNER_OPENCLAW_IOS_LIVE_GATEWAY=1
           export TEST_RUNNER_OPENCLAW_IOS_LIVE_SETUP_CODE="$SETUP_CODE"
+          xcrun simctl io "${IOS_SIMULATOR_ID:?}" recordVideo --codec=h264 --force \
+            "$RUNNER_TEMP/history-proof.mp4" > "$RUNNER_TEMP/record.log" 2>&1 &
+          recorder=$!
+          status=0
           xcodebuild \
             -project apps/ios/OpenClaw.xcodeproj \
             -scheme OpenClawUITests \
@@ -214,10 +230,14 @@ jobs:
             -parallel-testing-enabled NO \
             -only-testing:OpenClawUITests/ChatHistoryPagingUITests \
             -resultBundlePath "$RUNNER_TEMP/history-proof.xcresult" \
-            test 2>&1 | tee "$RUNNER_TEMP/history-proof-test.log" | tail -400
-          grep -q "TEST SUCCEEDED" "$RUNNER_TEMP/history-proof-test.log" || {
-            echo "TEST SUCCEEDED not found in xcodebuild output"; exit 1;
-          }
+            test-without-building > "$RUNNER_TEMP/history-proof-test.log" 2>&1 || status=$?
+          kill -INT "$recorder" 2>/dev/null || true
+          wait "$recorder" || true
+          grep -E "HISTORY_PAGE_PROOF|error:|Executed|SUCCEEDED|FAILED" "$RUNNER_TEMP/history-proof-test.log" || true
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/history-proof.xcresult" \
+            --output-path "$RUNNER_TEMP/history-proof-attachments" || true
+          test "$status" -eq 0
+          grep -q "HISTORY_PAGE_PROOF phase=returned-to-newest" "$RUNNER_TEMP/history-proof-test.log"
 
       - name: Stop the proof gateway
         if: always()
@@ -235,6 +255,8 @@ jobs:
 
       - name: Summarize the request log
         if: always()
+        env:
+          PROOF_LOG_FILE: ${{ runner.temp }}/fork-ios-history-proof-requests.jsonl
         run: |
           set -euo pipefail
           echo "## Proof request log summary" >> "$GITHUB_STEP_SUMMARY"
@@ -277,4 +299,7 @@ jobs:
             ${{ runner.temp }}/proof-gateway.log
             ${{ runner.temp }}/history-proof-test.log
             ${{ runner.temp }}/history-proof.xcresult
+            ${{ runner.temp }}/history-proof-build.log
+            ${{ runner.temp }}/history-proof.mp4
+            ${{ runner.temp }}/history-proof-attachments
           retention-days: 14

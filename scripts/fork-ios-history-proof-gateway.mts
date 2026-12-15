@@ -72,6 +72,12 @@ type FrameRecord = {
     hasCursor: boolean;
     hasMessageId: boolean;
   };
+  chatHistoryResponse?: {
+    ok?: unknown;
+    messages?: number;
+    hasMore?: unknown;
+    hasOlderCursor: boolean;
+  };
 };
 
 const log = fs.createWriteStream(logFile, { flags: "w" });
@@ -151,20 +157,34 @@ wss.on("connection", (appSocket: WebSocket, request) => {
         let method: string | undefined;
         let id: unknown;
         let chatHistory: FrameRecord["chatHistory"];
+        let chatHistoryResponse: FrameRecord["chatHistoryResponse"];
         try {
           const parsed = JSON.parse(data.toString("utf8")) as {
             method?: string;
             id?: unknown;
             params?: Record<string, unknown>;
+            ok?: unknown;
+            payload?: { messages?: unknown; hasMore?: unknown; olderCursor?: unknown };
           };
+          const isRequest = dir === "app-to-gateway" && typeof parsed.method === "string";
           method = typeof parsed.method === "string" ? parsed.method : undefined;
           id = parsed.id;
-          if (method) {
-            pendingMethods.set(id, method);
-          } else {
+          if (isRequest) {
+            pendingMethods.set(id, method!);
+          } else if (dir === "gateway-to-app" && id !== undefined) {
             method = pendingMethods.get(id);
+            if (method === "chat.history") {
+              chatHistoryResponse = {
+                ok: parsed.ok,
+                messages: Array.isArray(parsed.payload?.messages)
+                  ? parsed.payload.messages.length
+                  : undefined,
+                hasMore: parsed.payload?.hasMore,
+                hasOlderCursor: typeof parsed.payload?.olderCursor === "string",
+              };
+            }
           }
-          if (method === "chat.history") {
+          if (isRequest && method === "chat.history") {
             chatHistoryRequestCount += 1;
             chatHistory = {
               sessionKey: parsed.params?.sessionKey,
@@ -179,9 +199,20 @@ wss.on("connection", (appSocket: WebSocket, request) => {
         } catch {
           // Non-JSON control frames still count toward wire sizes.
         }
-        record({ ts: new Date().toISOString(), dir, bytes, method, id, chatHistory });
+        record({
+          ts: new Date().toISOString(),
+          dir,
+          bytes,
+          method,
+          id,
+          chatHistory,
+          chatHistoryResponse,
+        });
       }
-      if (to.readyState === WebSocket.OPEN) {
+      // The app can speak before the gateway leg opens; dropping those frames would hang it.
+      if (to.readyState === WebSocket.CONNECTING) {
+        to.once("open", () => to.send(data, { binary: isBinary }));
+      } else if (to.readyState === WebSocket.OPEN) {
         to.send(data, { binary: isBinary });
       }
     });
