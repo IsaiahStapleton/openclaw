@@ -11,14 +11,15 @@ import XCTest
 /// reading position survives the older-page insertion.
 @MainActor
 final class ChatHistoryPagingUITests: XCTestCase {
-    private static let sessionKey = "agent:main:ios-history-proof"
+    private static let sessionLabel = "History proof chat"
     private static let newestIndex = 799
-    /// The capped first page ends at M719 for this seed, so any row at or below this index can only
+    /// The capped first page ends at M724 for this seed, so any row at or below this index can only
     /// have come from an older page.
     private static let olderPageIndex = 700
 
     private struct ProofRow {
         let index: Int
+        let part: Int
         let frame: CGRect
     }
 
@@ -35,19 +36,22 @@ final class ChatHistoryPagingUITests: XCTestCase {
         let viewport = root.frame
         var rows: [Int: CGRect] = [:]
         func visit(_ node: any XCUIElementSnapshot) {
-            if let marker = node.label.range(of: "HISTORY-PROOF-M"),
-               let index = Int(node.label[marker.upperBound...].prefix(3)),
-               node.frame.intersects(viewport),
-               rows[index] == nil
-            {
-                rows[index] = node.frame
+            for text in [node.label, node.value as? String ?? ""] where node.frame.intersects(viewport) {
+                for piece in text.components(separatedBy: "HISTORY-PROOF-M").dropFirst() {
+                    // "799-P3 ..." becomes 7993, so a paragraph keeps its own frame.
+                    let digits = piece.prefix(6).replacingOccurrences(of: "-P", with: "")
+                    if let key = Int(digits), rows[key] == nil {
+                        rows[key] = node.frame
+                    }
+                }
             }
             for child in node.children {
                 visit(child)
             }
         }
         visit(root)
-        return rows.map { ProofRow(index: $0.key, frame: $0.value) }.sorted { $0.index < $1.index }
+        return rows.map { ProofRow(index: $0.key / 10, part: $0.key % 10, frame: $0.value) }
+            .sorted { ($0.index, $0.part) < ($1.index, $1.part) }
     }
 
     private func waitForRow(
@@ -83,12 +87,16 @@ final class ChatHistoryPagingUITests: XCTestCase {
         setup.typeText(setupCode)
         app.buttons["Apply"].tap()
 
-        // Some links connect at once; others are staged until Connect is tapped. The chat behind the
-        // wizard has its own Connect button, so only tap one that is reachable.
-        let connected = app.staticTexts["You're connected"]
-        let deadline = Date().addingTimeInterval(240)
+        // The app stages the link until Connect is tapped, then either shows a success step or goes
+        // straight to the chat. The chat behind the wizard has its own Connect button and menu, so
+        // only act on controls that are reachable.
+        let finish = app.buttons["Go to Chat"]
+        let menu = app.buttons.matching(identifier: "RootTabs.Sidebar.Show").firstMatch
+        let deadline = Date().addingTimeInterval(300)
         var confirmed = false
-        while !connected.exists, Date() < deadline {
+        while Date() < deadline {
+            if finish.exists, finish.isHittable { finish.tap() }
+            if confirmed, menu.exists, menu.isHittable { break }
             self.allowLocalNetworkIfAsked(timeout: 2)
             if !confirmed, app.buttons["Use Manual Setup"].exists {
                 let connect = app.buttons.matching(NSPredicate(format: "label == %@", "Connect"))
@@ -102,8 +110,38 @@ final class ChatHistoryPagingUITests: XCTestCase {
                 }
             }
         }
-        XCTAssertTrue(connected.exists, app.debugDescription)
-        app.buttons["Go to Chat"].tap()
+        XCTAssertTrue(menu.exists && menu.isHittable, app.debugDescription)
+        self.capture("history-paired", in: app)
+    }
+
+    /// Opens the seeded chat the way a reader does: sidebar, search, tap the row.
+    private func openProofChat(_ app: XCUIApplication) {
+        // The default chat must finish its own load first, so the trace separates the two openings.
+        sleep(20)
+        let menu = app.buttons.matching(identifier: "RootTabs.Sidebar.Show").firstMatch
+        let search = app.buttons["RootTabs.Sidebar.Search"]
+        for _ in 0..<5 where !(search.exists && search.isHittable) {
+            if menu.exists, menu.isHittable { menu.tap() }
+            sleep(3)
+        }
+        XCTAssertTrue(search.isHittable, app.debugDescription)
+        self.capture("history-sidebar", in: app)
+        search.tap()
+        let searchField = app.searchFields.firstMatch
+        let field = searchField.waitForExistence(timeout: 15) ? searchField : app.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 15), app.debugDescription)
+        field.tap()
+        field.typeText(Self.sessionLabel)
+        let rows = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH[c] %@", Self.sessionLabel))
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 30), app.debugDescription)
+        self.capture("history-search-result", in: app)
+        print("HISTORY_PAGE_PROOF phase=opening-chat")
+        for _ in 0..<5 where search.exists || field.exists {
+            rows.allElementsBoundByIndex.first(where: { $0.isHittable })?.tap()
+            sleep(5)
+            if !field.exists || !field.isHittable { break }
+        }
     }
 
     func testFirstPageCappedOlderPagesLoadAndReadingPositionHolds() throws {
@@ -118,15 +156,15 @@ final class ChatHistoryPagingUITests: XCTestCase {
         app.launchArguments = [
             "--openclaw-reset-onboarding",
             "--openclaw-initial-destination", "chat",
-            "--openclaw-chat-session", Self.sessionKey,
             "-AppleLanguages", "(en)",
             "-AppleLocale", "en_US",
         ]
         app.launch()
         self.connect(app, setupCode: setupCode)
 
-        // The session opened through --openclaw-chat-session: the first,
-        // byte-capped chat.history page must publish the newest rows.
+        // Opening the large chat subscribes to it, and the byte-capped page bundled with that
+        // subscription must publish the newest rows.
+        self.openProofChat(app)
         let transcript = app.descendants(matching: .any)["chat-transcript"].firstMatch
         XCTAssertTrue(transcript.waitForExistence(timeout: 60), app.debugDescription)
         XCTAssertTrue(
@@ -159,11 +197,11 @@ final class ChatHistoryPagingUITests: XCTestCase {
         let anchor = try XCTUnwrap(self.visibleRows(in: transcript).last, "no proof row on screen")
         sleep(5)
         let settled = try XCTUnwrap(
-            self.visibleRows(in: transcript).first { $0.index == anchor.index },
+            self.visibleRows(in: transcript).first { $0.index == anchor.index && $0.part == anchor.part },
             "M\(anchor.index) left the screen without any input")
         let drift = abs(settled.frame.minY - anchor.frame.minY)
         self.capture("history-reading-position-held", in: app)
-        print("HISTORY_PAGE_PROOF phase=reading-position row=M\(anchor.index) driftPt=\(drift)")
+        print("HISTORY_PAGE_PROOF phase=reading-position row=M\(anchor.index)-P\(anchor.part) driftPt=\(drift)")
         XCTAssertLessThan(drift, 20, "the reading position moved without any input")
 
         // The newest rows must still be reachable after paging back.

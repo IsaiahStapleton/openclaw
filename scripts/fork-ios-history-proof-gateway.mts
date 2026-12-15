@@ -26,6 +26,7 @@ const GATEWAY_PORT = 19890;
 const PROXY_PORT = 19895;
 const SESSION_KEY = "agent:main:ios-history-proof";
 const SESSION_ID = "ios-history-proof";
+const SESSION_LABEL = "History proof chat";
 const MESSAGE_COUNT = 800;
 const BYTES_PER_MESSAGE = 3000;
 const GATEWAY_TOKEN = "ios-history-proof-token";
@@ -33,12 +34,20 @@ const GATEWAY_TOKEN = "ios-history-proof-token";
 const readyFile = process.env.PROOF_READY_FILE ?? "fork-ios-history-proof-ready.json";
 const logFile = process.env.PROOF_LOG_FILE ?? "fork-ios-history-proof-requests.jsonl";
 
+const PARTS_PER_MESSAGE = 10;
+
 function messageText(index: number): string {
-  // Every message carries its index so UITests can address any row by marker.
-  return (
-    `HISTORY-PROOF-M${String(index).padStart(3, "0")} ` +
-    realisticTranscriptText(BYTES_PER_MESSAGE, index + 1)
-  );
+  // Every paragraph carries its message index, so some marker is on screen wherever the reader is.
+  const marker = `HISTORY-PROOF-M${String(index).padStart(3, "0")}`;
+  return Array.from(
+    { length: PARTS_PER_MESSAGE },
+    (_, part) =>
+      `${marker}-P${part} ` +
+      realisticTranscriptText(
+        BYTES_PER_MESSAGE / PARTS_PER_MESSAGE,
+        index * PARTS_PER_MESSAGE + part + 1,
+      ),
+  ).join("\n\n");
 }
 
 function buildEvents() {
@@ -51,7 +60,7 @@ function buildEvents() {
       content: [
         {
           type: "text" as const,
-          text: i === 0 ? `History paging proof seed chat. ${messageText(0)}` : messageText(i),
+          text: messageText(i),
         },
       ],
     },
@@ -65,6 +74,7 @@ type FrameRecord = {
   dir: "app-to-gateway" | "gateway-to-app";
   bytes: number;
   method?: string;
+  event?: unknown;
   id?: unknown;
   chatHistory?: {
     sessionKey?: unknown;
@@ -94,6 +104,8 @@ const instance = await createOpenClawTestInstance({
   name: "ios-history-proof",
   port: GATEWAY_PORT,
   gatewayToken: GATEWAY_TOKEN,
+  // The helper's minimal gateway never sends ticks, so the app would reconnect every minute.
+  env: { OPENCLAW_TEST_MINIMAL_GATEWAY: undefined, VITEST: undefined },
 });
 
 let stopping = false;
@@ -122,7 +134,11 @@ const scope = {
   sessionId: SESSION_ID,
   storePath: path.join(instance.state.sessionsDir("main"), "sessions.json"),
 };
-await replaceSessionEntry(scope, { sessionId: SESSION_ID, updatedAt: Date.now() });
+await replaceSessionEntry(scope, {
+  sessionId: SESSION_ID,
+  updatedAt: Date.now(),
+  label: SESSION_LABEL,
+});
 await replaceTranscriptEvents(scope, [
   { type: "session", version: 3, id: SESSION_ID },
   ...buildEvents(),
@@ -170,6 +186,7 @@ wss.on("connection", (appSocket: WebSocket, request) => {
       // The iOS app sends its JSON requests as binary frames, so parse both kinds.
       {
         let method: string | undefined;
+        let event: unknown;
         let id: unknown;
         let chatHistory: FrameRecord["chatHistory"];
         let chatHistoryResponse: FrameRecord["chatHistoryResponse"];
@@ -177,6 +194,7 @@ wss.on("connection", (appSocket: WebSocket, request) => {
         try {
           const parsed = JSON.parse(data.toString("utf8")) as {
             method?: string;
+            event?: unknown;
             id?: unknown;
             params?: Record<string, unknown>;
             ok?: unknown;
@@ -184,6 +202,7 @@ wss.on("connection", (appSocket: WebSocket, request) => {
           };
           const isRequest = dir === "app-to-gateway" && typeof parsed.method === "string";
           method = typeof parsed.method === "string" ? parsed.method : undefined;
+          event = parsed.event;
           id = parsed.id;
           if (isRequest) {
             pendingMethods.set(id, method!);
@@ -227,6 +246,7 @@ wss.on("connection", (appSocket: WebSocket, request) => {
           dir,
           bytes,
           method,
+          event,
           id,
           chatHistory,
           bundledHistory,
@@ -240,7 +260,8 @@ wss.on("connection", (appSocket: WebSocket, request) => {
         to.send(data, { binary: isBinary });
       }
     });
-    from.on("close", () => {
+    from.on("close", (code: number) => {
+      console.log(`[proof-gateway] proxy: ${dir.split("-to-")[0]} side closed code=${code}`);
       if (to.readyState === WebSocket.OPEN) {
         to.close();
       }
