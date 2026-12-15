@@ -38,6 +38,7 @@ private actor ChatSendHydrationGateway {
     private var historyRefusalsRemaining = 0
     private(set) var historyReads = 0
     private(set) var historyCursors: [String] = []
+    private(set) var openingHistoryByteCaps: [Int?] = []
     private var holdNextHistory = false
     private var heldHistory: (GatewayTestWebSocketTask, String, [String: Any])?
     private var historyEntered: CheckedContinuation<Void, Never>?
@@ -215,7 +216,8 @@ private actor ChatSendHydrationGateway {
         if params["includeApprovals"] as? Bool == true {
             payload["approvalReplay"] = ["participantApprovals": [["id": "opening-approval"]]]
         }
-        if let openingHistory, params["initialHistory"] != nil {
+        if let openingHistory, let request = params["initialHistory"] as? [String: Any] {
+            self.openingHistoryByteCaps.append(request["maxBytes"] as? Int)
             switch openingHistory {
             case .bundled:
                 let key = try XCTUnwrap(params["key"] as? String)
@@ -409,6 +411,8 @@ final class ChatSendHydrationTests: XCTestCase {
         let standalone = await fixture.historyReads
         XCTAssertEqual(subscriptions, outcome == .unsupported ? 2 : 1, "subscription frames: \(outcome)")
         XCTAssertEqual(standalone, outcome == .bundled ? 0 : 1, "standalone history frames: \(outcome)")
+        let openingByteCaps = await fixture.openingHistoryByteCaps
+        XCTAssertEqual(openingByteCaps, [256 * 1024], "bundled history byte cap: \(outcome)")
         XCTAssertEqual(model.messages.flatMap { $0.content.compactMap(\.text) }, ["Stored reply"])
         if approvals { await self.fulfillment(of: [replayed], timeout: 2) }
         print("Opening RPCs: \(outcome), approvals=\(approvals), subscribe=\(subscriptions), history=\(standalone)")
