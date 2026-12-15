@@ -83,23 +83,24 @@ final class ChatHistoryPagingUITests: XCTestCase {
         setup.typeText(setupCode)
         app.buttons["Apply"].tap()
 
-        // Apply only stages the link: the app shows the endpoint and waits for an explicit Connect.
-        // The chat behind the wizard has its own Connect button, so pick the one that can be tapped.
-        XCTAssertTrue(app.buttons["Use Manual Setup"].waitForExistence(timeout: 60), app.debugDescription)
-        var staged: XCUIElement?
-        for _ in 0..<6 where staged == nil {
-            staged = app.buttons.matching(NSPredicate(format: "label == %@", "Connect"))
-                .allElementsBoundByIndex.last(where: { $0.isHittable })
-            if staged == nil { app.swipeUp() }
-        }
-        guard let staged else { return XCTFail("no tappable Connect button: \(app.debugDescription)") }
-        self.capture("history-setup-link-staged", in: app)
-        staged.tap()
-
+        // Some links connect at once; others are staged until Connect is tapped. The chat behind the
+        // wizard has its own Connect button, so only tap one that is reachable.
         let connected = app.staticTexts["You're connected"]
-        let deadline = Date().addingTimeInterval(180)
+        let deadline = Date().addingTimeInterval(240)
+        var confirmed = false
         while !connected.exists, Date() < deadline {
-            self.allowLocalNetworkIfAsked(timeout: 3)
+            self.allowLocalNetworkIfAsked(timeout: 2)
+            if !confirmed, app.buttons["Use Manual Setup"].exists {
+                let connect = app.buttons.matching(NSPredicate(format: "label == %@", "Connect"))
+                    .allElementsBoundByIndex.last(where: { $0.isHittable })
+                if let connect {
+                    self.capture("history-setup-link-staged", in: app)
+                    connect.tap()
+                    confirmed = true
+                } else {
+                    app.swipeUp()
+                }
+            }
         }
         XCTAssertTrue(connected.exists, app.debugDescription)
         app.buttons["Go to Chat"].tap()

@@ -181,7 +181,6 @@ jobs:
             echo "proof gateway never became ready"; cat "$RUNNER_TEMP/proof-gateway.log"; exit 1;
           }
           cat "$PROOF_READY_FILE"
-          echo "SETUP_CODE=$(node -e 'const r=require(process.env.PROOF_READY_FILE);process.stdout.write(r.setupCode)')" >> "$GITHUB_ENV"
 
       - name: Select test simulator
         run: |
@@ -218,7 +217,8 @@ jobs:
           set -euo pipefail
           export TEST_RUNNER_OPENCLAW_IOS_HISTORY_PROOF=1
           export TEST_RUNNER_OPENCLAW_IOS_LIVE_GATEWAY=1
-          export TEST_RUNNER_OPENCLAW_IOS_LIVE_SETUP_CODE="$SETUP_CODE"
+          TEST_RUNNER_OPENCLAW_IOS_LIVE_SETUP_CODE="$(curl -fsS http://127.0.0.1:19895/setup-code)"
+          export TEST_RUNNER_OPENCLAW_IOS_LIVE_SETUP_CODE
           xcrun simctl io "${IOS_SIMULATOR_ID:?}" recordVideo --codec=h264 --force \
             "$RUNNER_TEMP/history-proof.mp4" > "$RUNNER_TEMP/record.log" 2>&1 &
           recorder=$!

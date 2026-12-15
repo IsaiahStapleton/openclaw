@@ -142,7 +142,20 @@ console.log(`[proof-gateway] gateway ready on ws://127.0.0.1:${GATEWAY_PORT}`);
 // phone sends and receives. No permessage-deflate: logged frame sizes are the
 // uncompressed wire sizes the phone decodes.
 const pendingMethods = new Map<unknown, string>();
-const server = createServer((request, response) => {
+const server = createServer(async (request, response) => {
+  if (request.url === "/setup-code") {
+    // The pairing code expires after 10 minutes, so CI asks for one right before the test.
+    const qr = await instance.cli([
+      "qr",
+      "--setup-code-only",
+      "--url",
+      `ws://127.0.0.1:${PROXY_PORT}`,
+    ]);
+    const code = qr.stdout.trim().split("\n").at(-1) ?? "";
+    response.writeHead(code ? 200 : 500);
+    response.end(code || qr.stderr);
+    return;
+  }
   response.writeHead(404);
   response.end("proof proxy: websocket only");
 });
@@ -154,9 +167,8 @@ wss.on("connection", (appSocket: WebSocket, request) => {
   const forward = (from: WebSocket, to: WebSocket, dir: FrameRecord["dir"]) => {
     from.on("message", (data: Buffer, isBinary: boolean) => {
       const bytes = data.length;
-      if (isBinary) {
-        record({ ts: new Date().toISOString(), dir, bytes, method: "<binary>" });
-      } else {
+      // The iOS app sends its JSON requests as binary frames, so parse both kinds.
+      {
         let method: string | undefined;
         let id: unknown;
         let chatHistory: FrameRecord["chatHistory"];
