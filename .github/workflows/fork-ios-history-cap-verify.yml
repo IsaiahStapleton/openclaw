@@ -208,7 +208,7 @@ jobs:
           export TEST_RUNNER_OPENCLAW_IOS_LIVE_SETUP_CODE="$SETUP_CODE"
           xcodebuild \
             -project apps/ios/OpenClaw.xcodeproj \
-            -scheme OpenClaw \
+            -scheme OpenClawUITests \
             -configuration Debug \
             -destination "platform=iOS Simulator,id=${IOS_SIMULATOR_ID:?}" \
             -parallel-testing-enabled NO \
